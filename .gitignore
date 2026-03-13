@@ -1,0 +1,42 @@
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+*.pyd
+*.so
+
+# Virtual environment
+.venv/
+env/
+venv/
+# Windows
+Thumbs.db
+Desktop.ini
+$RECYCLE.BIN/
+
+# macOS
+.DS_Store
+
+# VSCode
+.vscode/
+# Dataset and images
+dataset/
+images/
+videos/
+data.yaml   # optional, if it contains local paths
+
+# YOLO outputs (training results)
+runs/
+logs/
+weights/
+train/
+
+# Trained model files (large .pt files)
+models/best.pt
+models/last.pt
+*.pt
+
+# Streamlit
+.streamlit/
+*.log
+*.sqlite3
