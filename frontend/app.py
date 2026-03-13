@@ -4,182 +4,198 @@ import cv2
 import streamlit as st
 from PIL import Image
 import numpy as np
+import pandas as pd
+from collections import Counter
+import time
 
-# Fix backend import
-sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
+backend_path = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+sys.path.insert(0, backend_path)
+
 from backend.detector import GroceryDetector
-
+from backend.database import ProductDatabase
 
 st.set_page_config(page_title="AI Self Checkout", layout="wide")
 
+st.markdown("# 🛒 AI Self Checkout - **Continuous Detection**")
 
-# ---------------- UI HEADER ----------------
-
-st.markdown(
-"""
-# 🛒 AI Self Checkout System
-### Real-Time Grocery Detection & Automatic Billing
-Place grocery items in front of the camera or upload an image.
-"""
-)
-
-
-# Initialize detector
 detector = GroceryDetector()
-
-
-
-prices = {
-    "banana": 5,
-    "apple": 10,
-    "carrot": 8,
-    "onion": 6,
-    "potato": 4,
-    "tomato": 7,
-    "cabbage": 12,
-    "cellphone":10000
-}
-
-
-# ---------------- SESSION STORAGE ----------------
+db = ProductDatabase("prices.csv")
 
 if "bill" not in st.session_state:
     st.session_state.bill = {}
-
-if "camera_active" not in st.session_state:
-    st.session_state.camera_active = False
-
-
-# ---------------- BILL UPDATE FUNCTION ----------------
-
-def update_bill(item_counts):
-
-    for item, count in item_counts.items():
-
-        if item in st.session_state.bill:
-            st.session_state.bill[item] += count
-        else:
-            st.session_state.bill[item] = count
+if "camera_running" not in st.session_state:
+    st.session_state.camera_running = False
 
 
-# ---------------- SIDEBAR ----------------
-
-st.sidebar.title("⚙️ Controls")
-
-mode = st.sidebar.radio(
-    "Choose Input",
-    ["📷 Camera Detection", "🖼 Upload Image"]
-)
+def update_bill(new_items):
+    for item, count in new_items.items():
+        st.session_state.bill[item] = st.session_state.bill.get(item, 0) + count
 
 
-# ---------------- CAMERA MODE ----------------
+# === SIDEBAR - MODE SELECTION ===
+st.sidebar.title("🎮 Controls")
+mode = st.sidebar.radio("Choose Mode:", ["📷 Live Camera", "🖼️ Image", "🎥 Video"])
 
-if mode == "📷 Camera Detection":
+# === LIVE CAMERA ===
+if mode == "📷 Live Camera":
+    st.header("📹 **Live Continuous Detection**")
 
-    st.subheader("📷 Live Detection")
+    col1, col2 = st.columns([3, 1])
 
-    start = st.button("Start Camera")
-    stop = st.button("Stop Camera")
+    with col1:
+        frame_placeholder = st.empty()
+        status_placeholder = st.empty()
 
-    FRAME_WINDOW = st.empty()
+    with col2:
+        if st.button("▶️ **START CAMERA**", use_container_width=True):
+            st.session_state.camera_running = True
+            detector.reset()
+        if st.button("⏹ **STOP CAMERA**", use_container_width=True):
+            st.session_state.camera_running = False
 
-    if start:
-        st.session_state.camera_active = True
+        st.markdown("---")
+        st.metric("Items in Cart", len(st.session_state.bill))
 
-    if stop:
-        st.session_state.camera_active = False
-
-
-    if st.session_state.camera_active:
-
+    # Camera loop
+    if st.session_state.camera_running:
         camera = cv2.VideoCapture(0)
+        camera.set(3, 640)
+        camera.set(4, 480)
 
-        while st.session_state.camera_active:
+        new_items_this_run = Counter()
 
+        while st.session_state.camera_running:
             ret, frame = camera.read()
-
             if not ret:
-                st.error("Camera not detected")
+                status_placeholder.error("❌ Camera error")
                 break
 
-            item_counts, result_img = detector.detect(frame)
+            new_items, annotated_frame = detector.detect(frame)
+            if new_items:
+                update_bill(new_items)
+                new_items_this_run.update(new_items)
+                status_placeholder.success(f"✅ **NEW**: {dict(new_items)}")
+            else:
+                status_placeholder.info("👀 Scanning...")
 
-            update_bill(item_counts)
-
-            FRAME_WINDOW.image(result_img, channels="BGR")
+            frame_placeholder.image(annotated_frame, channels="BGR", width=640)
+            time.sleep(0.03)
 
         camera.release()
 
+# === IMAGE UPLOAD ===
+elif mode == "🖼️ Image":
+    st.header("🖼️ **Image Detection**")
 
-# ---------------- IMAGE UPLOAD MODE ----------------
+    uploaded_file = st.file_uploader("Upload grocery image",
+                                     type=["jpg", "jpeg", "png"],
+                                     key="image_uploader")
 
-if mode == "🖼 Upload Image":
-
-    st.subheader("Upload Grocery Image")
-
-    uploaded_file = st.file_uploader(
-        "Upload image for detection",
-        type=["jpg", "png", "jpeg"]
-    )
-
-    if uploaded_file:
-
+    if uploaded_file is not None:
         image = Image.open(uploaded_file)
         frame = np.array(image)
 
-        item_counts, result_img = detector.detect(frame)
+        col1, col2 = st.columns(2)
 
-        update_bill(item_counts)
+        with col1:
+            st.image(image, caption="Original", width=400)
 
-        st.image(result_img, channels="BGR")
+        with col2:
+            with st.spinner("🔍 Detecting..."):
+                detector.reset()
+                new_items, result_img = detector.detect(frame)
+                update_bill(new_items)
 
-        st.success("Items Detected!")
+            st.image(result_img, caption="Detected", width=400)
 
-        for item, count in item_counts.items():
-            st.write(f"**{item} : {count}**")
+            if new_items:
+                st.success(f"✅ **ADDED TO CART**: {dict(new_items)}")
+            else:
+                st.warning("❌ No new grocery items found")
 
+# === VIDEO UPLOAD ===
+elif mode == "🎥 Video":
+    st.header("🎥 **Video Detection**")
 
-# ---------------- BILL PAGE ----------------
+    uploaded_file = st.file_uploader("Upload video",
+                                     type=["mp4", "avi", "mov", "mkv"],
+                                     key="video_uploader")
 
-st.markdown("---")
-st.header("🧾 Checkout Bill")
+    if uploaded_file is not None:
+        tfile = st.bytesio(uploaded_file.read())
+        vf = cv2.VideoCapture()
+        vf.open(tfile)
 
-total = 0
+        frame_placeholder = st.empty()
+        progress_bar = st.progress(0)
 
-if len(st.session_state.bill) == 0:
+        frame_count = 0
+        new_items_total = Counter()
 
-    st.info("No grocery items detected yet.")
+        while vf.isOpened():
+            ret, frame = vf.read()
+            if not ret:
+                break
 
+            new_items, annotated_frame = detector.detect(frame)
+            if new_items:
+                new_items_total.update(new_items)
+
+            frame_placeholder.image(annotated_frame, channels="BGR", width=640)
+            progress_bar.progress(frame_count / int(vf.get(cv2.CAP_PROP_FRAME_COUNT)))
+            frame_count += 1
+            time.sleep(0.01)
+
+        vf.release()
+
+        if new_items_total:
+            update_bill(new_items_total)
+            st.success(f"✅ **VIDEO COMPLETE** - Added: {dict(new_items_total)}")
+        else:
+            st.warning("❌ No items detected in video")
+
+# === SHOPPING CART ===
+st.markdown("─" * 80)
+st.header("🧾 **Shopping Cart**")
+
+if not st.session_state.bill:
+    st.info("🎯 **Use Camera/Image/Video** to add items to cart!")
 else:
+    total = 0
 
-    col1, col2, col3 = st.columns(3)
+    # Headers
+    col1, col2, col3, col4 = st.columns(4)
+    col1.markdown("**📦 Item**")
+    col2.markdown("**🔢 Qty**")
+    col3.markdown("**💵/unit**")
+    col4.markdown("**💰 Total**")
 
-    col1.markdown("### Item")
-    col2.markdown("### Quantity")
-    col3.markdown("### Price")
+    st.markdown("─" * 80)
 
-    st.markdown("---")
-
-    for item, count in st.session_state.bill.items():
-
-        price = prices.get(item, 0)
-        subtotal = price * count
+    for item, qty in st.session_state.bill.items():
+        price = db.get_price(item) or 25
+        subtotal = price * qty
         total += subtotal
 
-        col1, col2, col3 = st.columns(3)
+        col1, col2, col3, col4 = st.columns(4)
+        display_name = item.replace("cell phone", "📱 Cell Phone")
+        col1.write(f"**{display_name.title()}**")
+        col2.write(f"**{qty}**")
+        col3.write(f"₹{price}")
+        col4.write(f"**₹{subtotal}**")
 
-        col1.write(item)
-        col2.write(count)
-        col3.write(f"₹{subtotal}")
+    st.markdown("─" * 80)
 
-    st.markdown("---")
+    col1, col2 = st.columns(2)
+    with col2:
+        st.markdown(f"# 💰 **GRAND TOTAL**")
+        st.metric("Total", f"₹{total}")
 
-    st.markdown(f"# 💰 Total: ₹{total}")
-
-
-# ---------------- CLEAR BILL ----------------
-
-if st.button("🗑 Clear Bill"):
-
-    st.session_state.bill = {}
-    st.success("Bill Cleared!")
+# === CONTROLS ===
+st.markdown("─" * 80)
+col1, col2, col3 = st.columns(3)
+with col1:
+    if st.button("🔄 **RESET CART**", use_container_width=True):
+        st.session_state.bill = {}
+        detector.reset()
+        st.rerun()
